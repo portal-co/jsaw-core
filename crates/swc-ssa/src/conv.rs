@@ -69,6 +69,11 @@ pub struct ToSSAConverter {
     /// is what keeps the generated labelled-loop functions from threading the
     /// full declaration set through every block and catch shim.
     pub liveness: crate::live::Liveness,
+    /// Parameters captured by a nested closure. They bypass the `params`
+    /// shortcut in `load()` so every read routes through a by-name `LoadId`
+    /// (the runtime context), matching the writes a nested closure performs
+    /// and the entry shim's `StoreId` seeding.
+    pub captured_params: BTreeSet<Ident>,
     /// The TAC function-entry block. Its SSA params are always the full
     /// `decls` set (the entry shim jumps to it with that many args), so it is
     /// exempt from liveness-bounded params.
@@ -193,7 +198,14 @@ impl ToSSAConverter {
                 // the entry block.  Check `self.params` before falling through
                 // to a raw `LoadId`, which would represent the variable by name
                 // instead of by its proper block-param SSA value.
-                if let Some(&param_val) = self.params.get(&a) {
+                //
+                // A parameter captured by a nested closure must NOT take this
+                // shortcut: the closure observes and mutates the binding through
+                // the runtime context, so the body's own reads must be by-name
+                // `LoadId`s too, or the two views of the variable disconnect.
+                if let Some(&param_val) = self.params.get(&a)
+                    && !self.captured_params.contains(&a)
+                {
                     log::trace!(
                         "load: resolved param {:?} → SSA value {:?} (via params map)",
                         a,
@@ -669,8 +681,8 @@ impl<'a> TryFrom<&'a TFunc> for SFunc {
             .flat_map(|stmt| stmt.right.funcs())
             .flat_map(|func| func.cfg.externs())
             .collect();
-        for e in captured_by_nested_closures {
-            decls.remove(&e);
+        for e in &captured_by_nested_closures {
+            decls.remove(e);
         }
         // Function parameters that are reassigned anywhere in the body (e.g.
         // `n = n - 1` inside a loop) must be SSA-tracked exactly like a `let`
@@ -700,7 +712,16 @@ impl<'a> TryFrom<&'a TFunc> for SFunc {
                 _ => None,
             })
             .collect();
-        decls.extend(mutated_params);
+        // A parameter a nested closure captures routes through the runtime
+        // context (see above); register-promoting it because the body also
+        // mutates it would disconnect the two views again. Context routing
+        // wins over the mutated-param SSA tracking.
+        let captured_params: BTreeSet<Ident> = captured_by_nested_closures
+            .iter()
+            .filter(|id| param_set.contains(*id))
+            .cloned()
+            .collect();
+        decls.extend(mutated_params.difference(&captured_params).cloned());
         let mut cfg = SCfg {
             blocks: Default::default(),
             values: Default::default(),
@@ -756,6 +777,7 @@ impl<'a> TryFrom<&'a TFunc> for SFunc {
             params: params.clone(),
             def_index,
             liveness,
+            captured_params: captured_params.clone(),
             function_entry: value.entry,
             // domtree,
         };
@@ -818,6 +840,21 @@ impl<'a> TryFrom<&'a TFunc> for SFunc {
             target.args.len(),
             "entry shim jump must match the entry block's full-decl params"
         );
+        // Seed each captured parameter into the runtime context from the shim,
+        // so the nested closure's by-name `LoadId` observes the argument value
+        // (and the body's own reads, routed to `LoadId` by the `load()` guard,
+        // see the same binding the closure mutates).
+        for a in &captured_params {
+            let val = params[a];
+            let store = cfg.values.alloc(
+                SValue::StoreId {
+                    target: a.clone(),
+                    val,
+                }
+                .into(),
+            );
+            cfg.blocks[entry2].stmts.push(store);
+        }
         cfg.blocks[entry2].postcedent.term = STerm::Jmp(target);
         cfg.generics = value.cfg.generics.clone();
         cfg.ts_retty = value.cfg.ts_retty.clone();

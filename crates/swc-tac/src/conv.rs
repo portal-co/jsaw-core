@@ -66,7 +66,17 @@ impl ToTACConverterCore<'_> {
                             func: r#fn,
                             member: Private {
                                 sym: p.name.clone(),
-                                ctxt: Default::default(),
+                                // Resolve through the per-class-body private
+                                // name map, like the `Item::PrivateMem`/
+                                // `LId::Private`/`HasPrivateMem` sites: the
+                                // SyntaxContext is what ties this call to its
+                                // class body's declaration.
+                                ctxt: self
+                                    .mapper
+                                    .privates
+                                    .get(&p.name)
+                                    .cloned()
+                                    .unwrap_or_default(),
                                 span: p.span,
                             },
                         },

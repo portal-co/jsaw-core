@@ -1048,4 +1048,138 @@ mod tests {
 
         module.visit_with(&mut IifeChecker);
     });
+
+    /// Regression (DreamComp #33): a private-method call `this.#m(v)` lowers
+    /// to `TCallee::PrivateMember`, whose `Private.ctxt` must carry the class
+    /// body's hygiene mark — the same `SyntaxContext` the declaration's
+    /// `PropKey` carries. The TAC call conversion previously defaulted it,
+    /// so the call site and the declaration disagreed on the private slot
+    /// identity and the callee never resolved.
+    portal_solutions_swibb::simple_module_test!(private_member_call_keeps_hygiene_ctxt ["
+    class C { #m(v) { return v; } run(v) { return this.#m(v); } }
+    export function f() { return new C().run(1); }
+    "] => |_sm, module| {
+        use swc_cfg::module::CfgModule;
+        use swc_ll_common::{PrivateKind, PropKey};
+        use swc_tac::{Item, TCallee, module::TModule};
+
+        let cfg = CfgModule::try_from(module).expect("CFG lowering");
+        let tac = TModule::try_from(cfg).expect("TAC lowering");
+
+        // Collect every private declaration's (name, ctxt) and every
+        // PrivateMember call site's (name, ctxt), recursively through
+        // nested function bodies.
+        fn walk(
+            func: &swc_tac::TFunc,
+            decls: &mut Vec<(swc_atoms::Atom, swc_common::SyntaxContext)>,
+            calls: &mut Vec<(swc_atoms::Atom, swc_common::SyntaxContext)>,
+        ) {
+            for (_bid, block) in func.cfg.blocks.iter() {
+                for stmt in &block.stmts {
+                    if let Item::Class(class) = &stmt.right {
+                        for (_flags, key, prop) in &class.members {
+                            if let PropKey::Lit(sym) = key
+                                && let PrivateKind::Private(ctxt) = &sym.ctx
+                            {
+                                decls.push((sym.sym.clone(), *ctxt));
+                            }
+                            match prop {
+                                swc_tac::PropVal::Method(g)
+                                | swc_tac::PropVal::Getter(g)
+                                | swc_tac::PropVal::Setter(g) => walk(g, decls, calls),
+                                _ => {}
+                            }
+                        }
+                        if let Some(ctor) = &class.constructor {
+                            walk(ctor, decls, calls);
+                        }
+                    }
+                }
+                match &block.post.term {
+                    swc_tac::TTerm::Tail { callee, .. } => {
+                        if let TCallee::PrivateMember { member, .. } = callee {
+                            calls.push((member.sym.clone(), member.ctxt));
+                        }
+                    }
+                    _ => {}
+                }
+                for stmt in &block.stmts {
+                    if let Item::Call { callee, .. } = &stmt.right
+                        && let TCallee::PrivateMember { member, .. } = callee
+                    {
+                        calls.push((member.sym.clone(), member.ctxt));
+                    }
+                }
+            }
+        }
+
+        let mut decls = Vec::new();
+        let mut calls = Vec::new();
+        walk(&tac.body, &mut decls, &mut calls);
+        assert!(!decls.is_empty(), "fixture should declare a private member");
+        assert!(!calls.is_empty(), "fixture should call a private member");
+        for (name, ctxt) in &calls {
+            assert!(
+                decls.iter().any(|(dname, dctxt)| dname == name && dctxt == ctxt),
+                "private call site `{name}` must carry the declaration's hygiene ctxt"
+            );
+        }
+    });
+
+    /// Regression (DreamComp #33): a parameter read by a nested closure is
+    /// observed through the runtime context, so the entry shim must seed it
+    /// with a `StoreId` and the body's own reads must become `LoadId`s.
+    /// Previously the `load()` params shortcut resolved the body's reads to
+    /// the entry block-param and nothing ever wrote the context, so closures
+    /// read `undefined`.
+    portal_solutions_swibb::simple_module_test!(captured_param_seeds_context ["
+    export function foo(a, b){
+    const g = function() { return a; };
+    return g() + b + a;
+    }
+    "] => |_sm, module| {
+        use swc_ecma_visit::Visit;
+        use crate::{SFunc, SValue};
+        use swc_tac::TFunc;
+
+        struct CaptureChecker;
+        impl Visit for CaptureChecker {
+            fn visit_function(&mut self, node: &swc_ecma_ast::Function) {
+                let is_foo = node
+                    .body
+                    .as_ref()
+                    .is_some_and(|b| !b.stmts.is_empty());
+                if !is_foo {
+                    return;
+                }
+                let tfunc = TFunc::try_from(node.clone()).unwrap();
+                let param_names: std::collections::BTreeSet<_> =
+                    tfunc.params.iter().cloned().collect();
+                if !param_names.iter().any(|(sym, _)| &**sym == "a") {
+                    return;
+                }
+                let sfunc = SFunc::try_from(tfunc).unwrap();
+                let shim = &sfunc.cfg.blocks[sfunc.entry];
+                let seeds_a = shim.stmts.iter().any(|sid| {
+                    matches!(
+                        &sfunc.cfg.values[*sid].value,
+                        SValue::StoreId { target, .. } if &*target.0 == "a"
+                    )
+                });
+                assert!(
+                    seeds_a,
+                    "captured param `a` must be seeded into the context from the entry shim"
+                );
+                let reads_a_by_name = sfunc.cfg.values.iter().any(|(_id, v)| {
+                    matches!(&v.value, SValue::LoadId(id) if &*id.0 == "a")
+                });
+                assert!(
+                    reads_a_by_name,
+                    "the body's own read of captured param `a` must be a by-name LoadId"
+                );
+            }
+        }
+
+        module.visit_with(&mut CaptureChecker);
+    });
 }
