@@ -185,11 +185,52 @@ impl SCfg {
         if func.is_generator || func.is_async {
             return;
         }
-        if func.cfg.blocks.len() != 1 {
-            return;
-        }
-        let entry_block = &func.cfg.blocks[func.entry];
-        if entry_block.params.len() != args.len() {
+        // Every `SFunc` has an entry *shim* block (holding the JS formals as
+        // its params) that jumps to the body block (holding the SSA-tracked
+        // locals), so the straight-line shapes are: exactly one block
+        // (defensive; the shim is always present today), or a shim plus a
+        // single body block whose free-variable reads of the shim's params
+        // resolve to the call's arguments.
+        let mut rename: BTreeMap<SValueId, SValueId> = BTreeMap::new();
+        let (shim_stmts, body_block) = match func.cfg.blocks.len() {
+            1 => (
+                &[][..],
+                &func.cfg.blocks[func.entry],
+            ),
+            2 => {
+                let shim = &func.cfg.blocks[func.entry];
+                if shim.postcedent.catch != SCatch::Throw {
+                    return;
+                }
+                if shim.params.len() != args.len() {
+                    return;
+                }
+                let TTerm::Jmp(target) = &shim.postcedent.term else {
+                    return;
+                };
+                let body_block = &func.cfg.blocks[target.block];
+                if target.args.len() != body_block.params.len() {
+                    return;
+                }
+                for (param, arg) in shim.params.iter().zip(args.iter()) {
+                    rename.insert(param.0, *arg);
+                }
+                // The shim's stmts (the shared `undef`, plus any
+                // captured-param `StoreId` seeding) are spliced before the
+                // body. Non-`Item` statements (e.g. a captured-param store)
+                // decline: they touch the callee's runtime context, which
+                // splicing into the caller would rewire.
+                for &sid in &shim.stmts {
+                    if !matches!(&func.cfg.values[sid].value, SValue::Item { .. }) {
+                        return;
+                    }
+                }
+                (&shim.stmts[..], body_block)
+            }
+            _ => return,
+        };
+        let entry_block = body_block;
+        if func.cfg.blocks.len() == 1 && entry_block.params.len() != args.len() {
             return;
         }
         if entry_block.postcedent.catch != SCatch::Throw {
@@ -202,7 +243,7 @@ impl SCfg {
         // Soundness scan: only plain computed values (no nested closures; no named-variable
         // load/store; and, for a real `function` rather than an arrow, no `this`/`arguments`,
         // since those would be rebound by splicing into the caller's own context).
-        for &sid in &entry_block.stmts {
+        for &sid in shim_stmts.iter().chain(entry_block.stmts.iter()) {
             match &func.cfg.values[sid].value {
                 SValue::Item { item, span: _ } => {
                     if item.funcs().next().is_some() {
@@ -219,11 +260,51 @@ impl SCfg {
         // copy the rest of the body into fresh caller-arena values, renaming references as we
         // go (definitions precede uses within a single SSA block, so the rename map is always
         // populated by the time it's needed).
-        let mut rename: BTreeMap<SValueId, SValueId> = BTreeMap::new();
-        for (param, arg) in entry_block.params.iter().zip(args.iter()) {
-            rename.insert(param.0, *arg);
+        if func.cfg.blocks.len() == 1 {
+            for (param, arg) in entry_block.params.iter().zip(args.iter()) {
+                rename.insert(param.0, *arg);
+            }
+        } else {
+            // The body block's own params are seeded by the shim's jump args
+            // (the shim formals — already renamed to the call's actual args —
+            // or shim stmts spliced below; splice order keeps every reference
+            // defined before use).
+            let shim = &func.cfg.blocks[func.entry];
+            let TTerm::Jmp(target) = &shim.postcedent.term else {
+                unreachable!("checked above");
+            };
+            // Shim stmts come first so their fresh ids exist when the body's
+            // param seeds are renamed.
+            for &sid in &shim.stmts {
+                let SValue::Item { item, span } = func.cfg.values[sid].value.clone() else {
+                    unreachable!("checked above: every shim stmt is SValue::Item");
+                };
+                let item = item
+                    .map2(
+                        &mut (),
+                        &mut |_cx: &mut (), id: SValueId| -> Result<SValueId, Infallible> {
+                            Ok(*rename.get(&id).expect(
+                                "IIFE inlining: shim stmt referenced a value outside the shim",
+                            ))
+                        },
+                        &mut |_cx: &mut (), func: SFunc| -> Result<SFunc, Infallible> { Ok(func) },
+                    )
+                    .unwrap();
+                let new_id = self.values.alloc(SValue::Item { item, span }.into());
+                rename.insert(sid, new_id);
+            }
+            for (param, seed) in body_block.params.iter().zip(target.args.iter()) {
+                let seed = *rename.get(seed).unwrap_or(seed);
+                rename.insert(param.0, seed);
+            }
         }
         let mut spliced = Vec::with_capacity(entry_block.stmts.len());
+        if func.cfg.blocks.len() != 1 {
+            let shim = &func.cfg.blocks[func.entry];
+            for &sid in &shim.stmts {
+                spliced.push(rename[&sid]);
+            }
+        }
         for &sid in &entry_block.stmts {
             let SValue::Item { item, span } = func.cfg.values[sid].value.clone() else {
                 unreachable!("checked above: every callee stmt is SValue::Item");
