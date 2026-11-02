@@ -70,7 +70,7 @@ use cfg_traits::Term;
 use portal_jsc_swc_util::SemanticCfg;
 use ssa_traits::HasChainableValues;
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     convert::Infallible,
     iter::{empty, once},
     mem::take,

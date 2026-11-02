@@ -44,7 +44,7 @@ use log;
 #[non_exhaustive]
 pub struct ToSSAConverter {
     /// Mapping from TAC block IDs to SSA block IDs
-    pub map: BTreeMap<swc_tac::TBlockId, crate::SBlockId>,
+    pub map: HashMap<swc_tac::TBlockId, crate::SBlockId>,
     /// Set of all variables encountered
     pub all: BTreeSet<Ident>,
     /// Special undefined value for uninitialized variables
@@ -55,7 +55,7 @@ pub struct ToSSAConverter {
     /// by the TAC layer), so without this map a reference to a parameter name
     /// would not be found in `state` and `load()` would emit a `LoadId` —
     /// a raw by-name load — instead of the proper block-param `SValueId`.
-    pub params: BTreeMap<Ident, SValueId>,
+    pub params: HashMap<Ident, SValueId>,
     /// Identifier → its single SSA_LIKE definition item, pre-indexed once.
     ///
     /// `load()` consults this in place of `TCfg::def`, which re-scans every
@@ -63,7 +63,7 @@ pub struct ToSSAConverter {
     /// functions jsaw feeds here (thousands of statements), that linear scan
     /// per load made conversion quadratic in statement count. Semantics match
     /// `def()`: the first SSA_LIKE statement assigning the identifier wins.
-    pub def_index: BTreeMap<Ident, swc_tac::Item<Ident, TFunc>>,
+    pub def_index: HashMap<Ident, swc_tac::Item<Ident, TFunc>>,
     /// Per-block liveness over `all`. Only variables live at a block's entry
     /// are threaded through incoming edges as block-params / jump args; this
     /// is what keeps the generated labelled-loop functions from threading the
@@ -89,7 +89,7 @@ pub struct ToSSAConverter {
 /// functions jsaw emits. This view answers the same queries from a
 /// `BTreeMap` built once up front. `get_mut_item`/`get_ident` are not used
 /// by `inlinable`; they fail closed rather than guess.
-struct IndexedDefs<'m>(&'m BTreeMap<Ident, Item<Ident, TFunc>>);
+struct IndexedDefs<'m>(&'m HashMap<Ident, Item<Ident, TFunc>>);
 
 impl<Ctx> swc_tac::ItemGetter<Ident, TFunc, Ctx> for IndexedDefs<'_> {
     fn get_item<'b>(&'b self, i: Ident, _ctx: Ctx) -> Option<&'b Item<Ident, TFunc>>
@@ -128,7 +128,7 @@ impl ToSSAConverter {
     pub fn apply_shim(
         &self,
         o: &mut SCfg,
-        state: &BTreeMap<Ident, (SValueId, ValFlags)>,
+        state: &HashMap<Ident, (SValueId, ValFlags)>,
         s: &Option<(crate::SBlockId, Vec<Ident>)>,
         x: crate::SBlockId,
     ) {
@@ -151,12 +151,12 @@ impl ToSSAConverter {
     }
     pub fn load(
         &self,
-        state: &BTreeMap<Ident, (SValueId, ValFlags)>,
+        state: &HashMap<Ident, (SValueId, ValFlags)>,
         i: &TCfg,
         o: &mut SCfg,
         t: crate::SBlockId,
         a: Ident,
-        cache: &BTreeMap<Ident, SValueId>,
+        cache: &HashMap<Ident, SValueId>,
     ) -> Result<SValueId, crate::Error> {
         if let Some(k) = cache.get(&a) {
             log::trace!("load: cache hit for {:?} → {:?}", a, k);
@@ -320,7 +320,7 @@ impl ToSSAConverter {
                     Some((a, state2))
                 }
             };
-            let mut state = live_here
+            let mut state: HashMap<Ident, (SValueId, ValFlags)> = live_here
                 .iter()
                 .map(|a| {
                     let value = if live_in_here.contains(a) {
@@ -338,7 +338,7 @@ impl ToSSAConverter {
                     };
                     (a.clone(), (value, ValFlags::all()))
                 })
-                .collect::<BTreeMap<_, _>>();
+                .collect::<HashMap<_, _>>();
             log::trace!(
                 "convert_block: TAC block {:?} → SSA block {:?}; initial state vars: {:?}",
                 k,
@@ -346,7 +346,7 @@ impl ToSSAConverter {
                 state.keys().collect::<Vec<_>>()
             );
             self.apply_shim(o, &state, &shim, t);
-            let mut cache = BTreeMap::new();
+            let mut cache: HashMap<Ident, SValueId> = HashMap::new();
             for TStmt {
                 left: a,
                 flags,
@@ -738,7 +738,7 @@ impl<'a> TryFrom<&'a TFunc> for SFunc {
             .iter()
             .cloned()
             .map(|a| (a, cfg.add_blockparam(entry2)))
-            .collect::<BTreeMap<_, _>>();
+            .collect::<HashMap<_, _>>();
         let undef = cfg.values.alloc(
             SValue::Item {
                 item: Item::Undef,
@@ -757,7 +757,7 @@ impl<'a> TryFrom<&'a TFunc> for SFunc {
         // instead of a whole-body statement scan per reference. Mirrors
         // `TCfg::def`: only `SSA_LIKE` stores to a plain identifier define a
         // value eligible for inlining.
-        let mut def_index: BTreeMap<Ident, Item<Ident, TFunc>> = BTreeMap::new();
+        let mut def_index: HashMap<Ident, Item<Ident, TFunc>> = HashMap::new();
         for (_block_id, block) in value.cfg.blocks.iter() {
             for stmt in block.stmts.iter() {
                 if !stmt.flags.contains(ValFlags::SSA_LIKE) {
@@ -771,7 +771,7 @@ impl<'a> TryFrom<&'a TFunc> for SFunc {
         }
         let liveness = crate::live::compute(&value.cfg, &decls);
         let mut trans = ToSSAConverter {
-            map: BTreeMap::new(),
+            map: HashMap::new(),
             all: decls.clone(),
             undef,
             params: params.clone(),

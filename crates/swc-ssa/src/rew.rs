@@ -37,10 +37,10 @@ impl SFunc {
         cfg.decls.extend(value.cfg.decls.iter().cloned());
         cfg.regs.resolver = self.cfg.resolver.clone();
         let mut rew = Rew {
-            blocks: Default::default(),
-            ctxt: Default::default(),
-            prefix: prefix.clone(),
+            value_names: Default::default(),
+            ..Default::default()
         };
+        rew.prefix = prefix.clone();
         let entry = rew.trans(value, &mut cfg, BlockEntry::Block(value.entry))?;
         let ctxt = *rew
             .ctxt
@@ -84,6 +84,13 @@ pub struct Rew {
     pub blocks: BTreeMap<BlockEntry, swc_tac::TBlockId>,
     pub ctxt: OnceLock<SyntaxContext>,
     pub prefix: Atom,
+    /// Memoized `mangle_value` results. `mangle_value` is deterministic in `value_id`
+    /// for a fixed `prefix`/`ctxt` (both constant across a conversion), but was called
+    /// several times per value (each call a `format!` + `Atom::new` intern). Caching it
+    /// removes the redundant interning, the dominant cost of the SSA→TAC rewrite on
+    /// statement-heavy single-block scripts (jsaw-core#2). `RefCell` so `mangle` can take
+    /// `&self` (the `map`/`map2` closures already hold `&mut cfg`).
+    value_names: std::cell::RefCell<std::collections::HashMap<SValueId, Ident>>,
 }
 #[derive(Clone, Ord, PartialEq, PartialOrd, Eq)]
 pub enum BlockEntry {
@@ -91,6 +98,16 @@ pub enum BlockEntry {
     Target(STarget, Option<Ident>),
 }
 impl Rew {
+    /// `mangle_value` memoized against `self.value_names` (see that field's doc comment).
+    fn mangle(&self, func: &SFunc, value_id: SValueId) -> Ident {
+        if let Some(id) = self.value_names.borrow().get(&value_id) {
+            return id.clone();
+        }
+        let ctxt = *self.ctxt.get_or_init(|| SyntaxContext::empty().apply_mark(Mark::new()));
+        let id = mangle_value(self.prefix.clone(), ctxt, func, value_id);
+        self.value_names.borrow_mut().insert(value_id, id.clone());
+        id
+    }
     pub fn trans(
         &mut self,
         func: &SFunc,
@@ -147,52 +164,32 @@ impl Rew {
                                 item => {
                                     let item_id = item.as_ref().map2(
                                         &mut (),
-                                        &mut |_, value| {
-                                            Ok(mangle_value(
-                                                self.prefix.clone(),
-                                                ctxt,
-                                                func,
-                                                *value,
-                                            ))
-                                        },
+                                        &mut |_, value| Ok(self.mangle(func, *value)),
                                         &mut |_, field| {
                                             field.try_into_with_prefix(self.prefix.clone())
                                         },
                                     )?;
+                                    let stmt_name = self.mangle(func, *statement);
                                     cfg.blocks[new_block_id].stmts.push(TStmt {
-                                        left: LId::Id {
-                                            id: mangle_value(
-                                                self.prefix.clone(),
-                                                ctxt,
-                                                func,
-                                                *statement,
-                                            ),
-                                        },
+                                        left: LId::Id { id: stmt_name.clone() },
                                         flags: ValFlags::SSA_LIKE,
                                         right: item_id,
                                         span: (*span).unwrap_or_else(Span::dummy_with_cmt),
                                     });
-                                    cfg.decls.insert(mangle_value(
-                                        self.prefix.clone(),
-                                        ctxt,
-                                        func,
-                                        *statement,
-                                    ));
+                                    cfg.decls.insert(stmt_name);
                                 }
                             },
                             SValue::Assign { target, val } => {
                                 let target_id = target.clone().map(&mut |value| {
-                                    let mangled =
-                                        mangle_value(self.prefix.clone(), ctxt, func, value);
+                                    let mangled = self.mangle(func, value);
                                     cfg.decls.insert(mangled.clone());
                                     Ok::<_, crate::Error>(mangled)
                                 })?;
+                                let val_name = self.mangle(func, *val);
                                 cfg.blocks[new_block_id].stmts.push(TStmt {
                                     left: target_id,
                                     flags: Default::default(),
-                                    right: Item::Just {
-                                        id: mangle_value(self.prefix.clone(), ctxt, func, *val),
-                                    },
+                                    right: Item::Just { id: val_name },
                                     span: Span::dummy_with_cmt(),
                                 });
                             }
@@ -210,20 +207,14 @@ impl Rew {
                                     right: Item::Just { id: i.clone() },
                                     span: Span::dummy_with_cmt(),
                                 });
-                                cfg.decls.insert(mangle_value(
-                                    self.prefix.clone(),
-                                    ctxt,
-                                    func,
-                                    *statement,
-                                ));
+                                cfg.decls.insert(self.mangle(func, *statement));
                             }
                             SValue::StoreId { target, val } => {
+                                let val_name = self.mangle(func, *val);
                                 cfg.blocks[new_block_id].stmts.push(TStmt {
                                     left: LId::Id { id: target.clone() },
                                     flags: Default::default(),
-                                    right: Item::Just {
-                                        id: mangle_value(self.prefix.clone(), ctxt, func, *val),
-                                    },
+                                    right: Item::Just { id: val_name },
                                     span: Span::dummy_with_cmt(),
                                 });
                             }
@@ -249,7 +240,7 @@ impl Rew {
                         &mut |this, starget| {
                             this.trans(func, cfg, BlockEntry::Target(starget.clone(), None))
                         },
-                        &mut |this, a| Ok(mangle_value(this.prefix.clone(), ctxt, func, *a)),
+                        &mut |this, a| Ok(this.mangle(func, *a)),
                     )?;
                     cfg.blocks[new_block_id].post.term = term;
                 }
@@ -261,7 +252,7 @@ impl Rew {
                             starget
                                 .args
                                 .iter()
-                                .map(|b| mangle_value(self.prefix.clone(), ctxt, func, *b)),
+                                .map(|b| self.mangle(func, *b)),
                         )
                         .enumerate()
                         .map(|(arg_index, arg_value)| {
