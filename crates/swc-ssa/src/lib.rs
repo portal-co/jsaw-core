@@ -972,6 +972,72 @@ mod tests {
         module.visit_with(&mut ParamLoadIdChecker);
     });
 
+    /// Object-literal setters must preserve their source parameter through
+    /// TAC and SSA instead of substituting `__setter_value` while leaving the
+    /// body to read the source name as an extern.
+    portal_solutions_swibb::simple_module_test!(test_object_setter_preserves_parameter_binding ["
+    export function make() {
+        return { set value(next) { this.stored = next; } };
+    }
+    "] => |_sm, module| {
+        use std::cell::Cell;
+        use crate::{SFunc, SValue};
+        use swc_cfg::module::CfgModule;
+        use swc_tac::{Item, PropVal, module::TModule};
+
+        let cfg = CfgModule::try_from(module.clone()).unwrap();
+        let tac = TModule::try_from(cfg).unwrap();
+        let seen_setter = Cell::new(false);
+        let mut stack = vec![&tac.body];
+        stack.extend(tac.funcs.values());
+        while let Some(func) = stack.pop() {
+            for (_block_id, block) in func.cfg.blocks.iter() {
+                for stmt in block.stmts.iter() {
+                    match &stmt.right {
+                        Item::Func { func: inner, .. } => stack.push(inner),
+                        Item::Obj { members } => {
+                            for (_key, property) in members {
+                                match property {
+                                    PropVal::Getter(inner)
+                                    | PropVal::Setter(inner)
+                                    | PropVal::Method(inner) => stack.push(inner),
+                                    _ => {}
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            let is_setter = func.params.iter().any(|ident| {
+                &*ident.0 == "next" || &*ident.0 == "__setter_value"
+            });
+            if !is_setter {
+                continue;
+            }
+            seen_setter.set(true);
+            assert!(
+                func.params.iter().any(|ident| &*ident.0 == "next"),
+                "setter parameter was replaced: {:?}",
+                func.params,
+            );
+            assert!(
+                !func.params.iter().any(|ident| &*ident.0 == "__setter_value"),
+                "synthetic setter parameter leaked into TAC",
+            );
+            let sfunc = SFunc::try_from(func.clone()).unwrap();
+            for (_id, value) in sfunc.cfg.values.iter() {
+                if let SValue::LoadId(ident) = &value.value {
+                    assert!(
+                        &*ident.0 != "next",
+                        "setter body reads `next` as an extern instead of its SSA parameter",
+                    );
+                }
+            }
+        }
+        assert!(seen_setter.get(), "test did not visit the object setter");
+    });
+
     /// A direct throw after assigning a live local must forward the updated
     /// value along its exceptional edge, not the value from the block entry.
     portal_solutions_swibb::simple_module_test!(test_throw_edge_forwards_current_live_values ["

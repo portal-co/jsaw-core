@@ -1587,17 +1587,7 @@ impl ToTACConverterCore<'_> {
                                 swc_ecma_ast::Prop::Setter(setter_prop) => {
                                     let v = PropVal::Setter({
                                         let mut c = swc_cfg::Func::default();
-                                        c.params.push(Param {
-                                            span: setter_prop.span,
-                                            decorators: vec![],
-                                            pat: swc_ecma_ast::Pat::Ident(swc_ecma_ast::BindingIdent {
-                                                id: swc_ecma_ast::Ident::new_no_ctxt(
-                                                    swc_atoms::Atom::new("__setter_value"),
-                                                    setter_prop.span,
-                                                ),
-                                                type_ann: None,
-                                            }),
-                                        });
+                                        c.params = setter_prop.function.params.clone();
                                         let k = swc_cfg::to_cfg::ToCfgConversionCtx::default();
                                         let _k = k.transform_all(
                                             &mut c.cfg,
