@@ -1146,6 +1146,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "portal-jsc-simpl-js"
+version = "0.8.0-pre.11"
+source = "git+https://github.com/portal-co/jsaw-core.git#fee7f75b332ae7d531dcc99b49c22f9a3f946b33"
+dependencies = [
+ "portal-jsc-swc-util",
+ "swc_atoms",
+ "swc_common",
+ "swc_ecma_ast",
+ "swc_ecma_utils",
+ "swc_ecma_visit",
+ "typenum",
+]
+
+[[package]]
 name = "portal-jsc-swc-cfg"
 version = "0.8.0-pre.11"
 dependencies = [
@@ -1261,7 +1275,7 @@ dependencies = [
  "linearize-derive 0.1.0",
  "log",
  "portal-jsc-common",
- "portal-jsc-simpl-js",
+ "portal-jsc-simpl-js 0.8.0-pre.11 (git+https://github.com/portal-co/jsaw-core.git)",
  "portal-jsc-swc-cfg",
  "portal-jsc-swc-ll-common",
  "portal-jsc-swc-util",
@@ -1340,6 +1354,7 @@ checksum = "bd561b504f0baa18b1b44c277bb216367ce6176900117aa0041d6a22f9c8f67a"
 [[package]]
 name = "portal-solutions-swibb"
 version = "0.6.0-alpha.1"
+source = "git+https://github.com/portal-co/swibb.git#77786302b6f4e36a485d3bb9a667c908e9f64e0f"
 dependencies = [
  "hex",
  "impl-trait-for-tuples",
@@ -2652,6 +2667,10 @@ name = "dreamcompiler-ffi-sig"
 version = "0.1.0"
 
 [[patch.unused]]
+name = "thin-mcp"
+version = "0.1.0"
+
+[[patch.unused]]
 name = "lazy-repo"
 version = "0.1.0"
 
@@ -2661,10 +2680,6 @@ version = "0.1.0"
 
 [[patch.unused]]
 name = "lazy-repo-std"
-version = "0.1.0"
-
-[[patch.unused]]
-name = "thin-mcp"
 version = "0.1.0"
 
 [[patch.unused]]
