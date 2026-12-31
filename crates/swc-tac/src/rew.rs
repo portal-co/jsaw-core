@@ -289,7 +289,7 @@ impl<I, F> Render<I, F> for Item<I, F> {
                             span: func.span,
                             ctxt: func.ctxt,
                             params: func.params.into_iter().map(|a| a.pat).collect(),
-                            body: Box::new(swc_ecma_ast::BlockStmtOrExpr::BlockStmt(
+                            body: Box::new(swc_ecma_ast::ArrowFunctionBody::FunctionBody(
                                 func.body.unwrap(),
                             )),
                             is_async: func.is_async,
@@ -430,22 +430,14 @@ impl<I, F> Render<I, F> for Item<I, F> {
                                 crate::PropVal::Getter(g) => Prop::Getter(GetterProp {
                                     span,
                                     key: name,
-                                    type_ann: None,
-                                    body: {
-                                        let f: Function = sf(cx, g)?;
-                                        f.body
-                                    },
+                                    function: Box::new(sf(cx, g)?),
                                 }),
                                 crate::PropVal::Setter(s) => Prop::Setter({
                                     let f: Function = sf(cx, s)?;
                                     SetterProp {
                                         span,
                                         key: name,
-                                        this_param: None,
-                                        param: Box::new(
-                                            f.params.first().map(|g| &g.pat).cloned().unwrap(),
-                                        ),
-                                        body: f.body,
+                                        function: Box::new(f),
                                     }
                                 }),
                                 crate::PropVal::Method(s) => Prop::Method({

@@ -341,11 +341,12 @@ impl<D: Dialect<Tag = Infallible>> From<SimplExpr<D>> for Expr {
                         span: c.span,
                         ctxt: Default::default(),
                         params: vec![],
-                        body: Box::new(swc_ecma_ast::BlockStmtOrExpr::BlockStmt(BlockStmt {
-                            span: c.span,
-                            ctxt: Default::default(),
-                            stmts: vec![(*simpl_stmt).into()],
-                        })),
+                        body: Box::new(swc_ecma_ast::ArrowFunctionBody::FunctionBody(
+                            swc_ecma_ast::FunctionBody {
+                                span: c.span,
+                                stmts: vec![(*simpl_stmt).into()],
+                            },
+                        )),
                         is_async: false,
                         is_generator: false,
                         type_params: None,
@@ -388,6 +389,7 @@ impl<D: Dialect<Tag = Infallible>> From<SimplExpr<D>> for Expr {
                                             sym: p.0.0,
                                         }),
                                         function: Box::new(Function {
+                                            this_param: None,
                                             params: p
                                                 .1
                                                 .1
@@ -401,9 +403,8 @@ impl<D: Dialect<Tag = Infallible>> From<SimplExpr<D>> for Expr {
                                             decorators: vec![],
                                             span: s.span,
                                             ctxt: Default::default(),
-                                            body: Some(BlockStmt {
+                                            body: Some(swc_ecma_ast::FunctionBody {
                                                 span: s.span,
-                                                ctxt: Default::default(),
                                                 stmts: p
                                                     .1
                                                     .0
@@ -511,6 +512,7 @@ impl<D: Dialect<Tag = Infallible>> From<SimplStmt<D>> for Stmt {
                 label: s.value.label,
                 body: Box::new(Stmt::Switch(SwitchStmt {
                     span: s.span,
+                    body_ctxt: Default::default(),
                     discriminant: Box::new((*s.value.scrutinee).into()),
                     cases: s
                         .value
@@ -738,14 +740,14 @@ impl Conv for Expr {
                                 value: Box::new(SimplCallExpr::Block(Box::new(SimplStmt::Block(
                                     MakeSpanned {
                                         value: match &*f.body {
-                                            swc_ecma_ast::BlockStmtOrExpr::BlockStmt(
-                                                block_stmt,
-                                            ) => block_stmt
+                                            swc_ecma_ast::ArrowFunctionBody::FunctionBody(
+                                                func_body,
+                                            ) => func_body
                                                 .stmts
                                                 .iter()
                                                 .map(|s| s.conv(imports))
                                                 .collect::<Result<Vec<_>, _>>()?,
-                                            swc_ecma_ast::BlockStmtOrExpr::Expr(expr) => {
+                                            swc_ecma_ast::ArrowFunctionBody::Expr(expr) => {
                                                 vec![SimplStmt::Return(MakeSpanned {
                                                     value: Box::new(expr.conv(imports)?),
                                                     span: f.span(),
@@ -817,7 +819,10 @@ impl Conv for Expr {
                                                                     span: a.key.as_ident().unwrap().span,
                                                                     sym: a.key.as_ident().unwrap().sym.clone(),
                                                                 },
-                                                                f.body.as_block_stmt(),
+                                                                match &*f.body {
+                                                                    swc_ecma_ast::ArrowFunctionBody::FunctionBody(b) => Some(b),
+                                                                    swc_ecma_ast::ArrowFunctionBody::Expr(_) => None,
+                                                                },
                                                                 f.params.clone(),
                                                             ),
                                                             _ => return None,

@@ -731,6 +731,7 @@ impl ToTACConverterCore<'_> {
                 ClassMember::Constructor(c) => {
                     constructor = Some(TFunc::try_from_with_mapper(
                         &(self.mapper.to_cfg)(&Function {
+                            this_param: None,
                             body: c.body.clone(),
                             params: c
                                 .params
@@ -1444,7 +1445,7 @@ impl ToTACConverterCore<'_> {
                     .collect();
                 let k = swc_cfg::to_cfg::ToCfgConversionCtx::default();
                 match a.body.as_ref() {
-                    swc_ecma_ast::BlockStmtOrExpr::BlockStmt(block_stmt) => {
+                    swc_ecma_ast::ArrowFunctionBody::FunctionBody(block_stmt) => {
                         k.transform_all(
                             &mut c.cfg,
                             &mut (),
@@ -1453,7 +1454,7 @@ impl ToTACConverterCore<'_> {
                             None,
                         )?;
                     }
-                    swc_ecma_ast::BlockStmtOrExpr::Expr(expr) => {
+                    swc_ecma_ast::ArrowFunctionBody::Expr(expr) => {
                         c.cfg.blocks[c.entry].end = swc_cfg::End {
                             catch: swc_cfg::Catch::Throw,
                             orig_span: Some(a.span),
@@ -1570,6 +1571,7 @@ impl ToTACConverterCore<'_> {
                                             &mut c.cfg,
                                             &mut (),
                                             &getter_prop
+                                                .function
                                                 .body
                                                 .as_ref()
                                                 .ok_or(crate::Error::Unsupported { file: file!(), line: line!() })?
@@ -1588,13 +1590,20 @@ impl ToTACConverterCore<'_> {
                                         c.params.push(Param {
                                             span: setter_prop.span,
                                             decorators: vec![],
-                                            pat: *setter_prop.param.clone(),
+                                            pat: swc_ecma_ast::Pat::Ident(swc_ecma_ast::BindingIdent {
+                                                id: swc_ecma_ast::Ident::new_no_ctxt(
+                                                    swc_atoms::Atom::new("__setter_value"),
+                                                    setter_prop.span,
+                                                ),
+                                                type_ann: None,
+                                            }),
                                         });
                                         let k = swc_cfg::to_cfg::ToCfgConversionCtx::default();
                                         let _k = k.transform_all(
                                             &mut c.cfg,
                                             &mut (),
                                             &setter_prop
+                                                .function
                                                 .body
                                                 .as_ref()
                                                 .ok_or(crate::Error::Unsupported { file: file!(), line: line!() })?
@@ -1642,6 +1651,10 @@ impl ToTACConverterCore<'_> {
                     right: Item::Await { value: a.clone() },
                     span: x.span(),
                 });
+                // Register the temp like every neighboring case does (`Expr::Object` above,
+                // `Frame::Await` below): consumers like jade's closure-capture analysis read
+                // `o.decls` to distinguish function-locals from captures.
+                o.decls.insert(tmp.clone());
                 Ok((tmp, t))
             }
             Expr::Yield(y) => {
@@ -2091,6 +2104,7 @@ mod tests {
             let o = ident("o");
             let x = ident("x");
             let function = Function {
+                this_param: None,
                 params: vec![Param {
                     span: Span::dummy_with_cmt(),
                     decorators: vec![],
@@ -2101,7 +2115,7 @@ mod tests {
                 }],
                 decorators: vec![],
                 span: Span::dummy_with_cmt(),
-                body: Some(BlockStmt {
+                body: Some(swc_ecma_ast::FunctionBody {
                     span: Span::dummy_with_cmt(),
                     stmts: vec![
                         // o.x = x;
@@ -2121,7 +2135,6 @@ mod tests {
                             })),
                         }),
                     ],
-                    ctxt: SyntaxContext::empty(),
                 }),
                 is_generator: false,
                 is_async: false,

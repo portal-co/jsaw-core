@@ -159,13 +159,13 @@ impl From<Func> for Function {
             .chain(Cfg::process_block(&val.cfg, &k, span, ctxt))
             .collect();
         Function {
+            this_param: None,
             params: val.params,
             decorators: vec![],
             span: Span::dummy_with_cmt(),
             ctxt: Default::default(),
-            body: Some(BlockStmt {
+            body: Some(swc_ecma_ast::FunctionBody {
                 span: Span::dummy_with_cmt(),
-                ctxt: Default::default(),
                 stmts,
             }),
             is_generator: val.is_generator,
@@ -371,6 +371,7 @@ impl Cfg {
                     Term::Switch { x, blocks, default } => {
                         inner.push(Stmt::Switch(SwitchStmt {
                             span,
+                            body_ctxt: Default::default(),
                             discriminant: Box::new(x.clone()),
                             cases: blocks
                                 .iter()
@@ -454,6 +455,7 @@ impl Cfg {
             .collect(),
             StructuredBlock::Multiple(multiple_block) => vec![Stmt::Switch(SwitchStmt {
                 span,
+                body_ctxt: Default::default(),
                 discriminant: Box::new(Expr::Lit(Lit::Bool(Bool { span, value: true }))),
                 cases: multiple_block
                     .handled
